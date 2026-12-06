@@ -24,11 +24,13 @@ jobs:
       with:
         packages: 'platform-tools platforms;android-33 build-tools;33.0.2'
 
-    - name: Instalar Gradle y compilar APK Debug
-      run: |
-        gradle wrapper --gradle-version 8.2
-        chmod +x gradlew
-        ./gradlew assembleDebug
+    - name: Configurar Gradle 8.4
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.4'
+
+    - name: Compilar APK Debug
+      run: gradle assembleDebug
 
     - name: Subir APK compilado
       uses: actions/upload-artifact@v4
