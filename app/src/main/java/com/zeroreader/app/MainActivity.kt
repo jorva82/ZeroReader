@@ -44,7 +44,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var txtPageInfo: TextView
 
-    // Variables para Zoom y Arrastre en PDF / CBZ / CBR
     private val imageMatrix = Matrix()
     private val matrixValues = FloatArray(9)
     private var baseScale = 1f
@@ -67,7 +66,6 @@ class MainActivity : AppCompatActivity() {
         topBar = findViewById(R.id.topBar)
         txtPageInfo = findViewById(R.id.txtPageInfo)
 
-        // Configuración ligera del WebView con zoom con pellizco nativo para EPUB
         epubWebView.settings.apply {
             javaScriptEnabled = false
             setSupportZoom(true)
@@ -104,7 +102,6 @@ class MainActivity : AppCompatActivity() {
 
         gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                // Doble toque reinicia el zoom al ajuste exacto de pantalla
                 pageImageView.drawable?.let { drawable ->
                     fitBitmapToView(drawable.intrinsicWidth, drawable.intrinsicHeight)
                 }
@@ -146,7 +143,6 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        // Detector táctil ligero para EPUB (sin interferir con el scroll o zoom del WebView)
         val epubTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 handlePageTap(e.x)
@@ -193,7 +189,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Re-renderiza al girar para aprovechar toda la resolución horizontal o vertical
         rootLayout.post {
             if (engine.totalPages > 0) {
                 renderCurrentPage()
@@ -217,46 +212,69 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadBookFromUri(uri: Uri) {
-        val fileName = getFileName(uri) ?: "libro.pdf"
-        val cacheFile = File(cacheDir, "active_book.${fileName.substringAfterLast('.', "pdf")}")
+        txtPageInfo.text = "Cargando..."
+        val fileName = getFileName(uri) ?: uri.toString()
 
-        contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(cacheFile).use { output -> input.copyTo(output) }
-        }
+        Thread {
+            try {
+                // Limpiar archivos temporales anteriores para proteger el almacenamiento eMMC
+                cacheDir.listFiles()?.forEach { it.delete() }
+                val cacheFile = File(cacheDir, "active_book.bin")
 
-        if (engine.openFile(cacheFile)) {
-            currentBookKey = fileName
-            val prefs = getSharedPreferences("ZeroReaderPrefs", MODE_PRIVATE)
-            currentPage = prefs.getInt(currentBookKey, 0).coerceIn(0, engine.totalPages - 1)
-            renderCurrentPage()
-        } else {
-            Toast.makeText(this, "Formato no soportado o archivo dañado", Toast.LENGTH_SHORT).show()
-        }
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(cacheFile).use { output -> input.copyTo(output) }
+                }
+
+                val opened = engine.openFile(cacheFile, fileName)
+                runOnUiThread {
+                    if (opened) {
+                        currentBookKey = fileName
+                        val prefs = getSharedPreferences("ZeroReaderPrefs", MODE_PRIVATE)
+                        currentPage = prefs.getInt(currentBookKey, 0).coerceIn(0, engine.totalPages - 1)
+                        renderCurrentPage()
+                    } else {
+                        txtPageInfo.text = "0 / 0"
+                        Toast.makeText(this, "No se pudo abrir (¿RAR5 o archivo dañado?)", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                runOnUiThread {
+                    txtPageInfo.text = "0 / 0"
+                    Toast.makeText(this, "Error leyendo archivo: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun renderCurrentPage() {
         if (engine.totalPages == 0) return
 
-        txtPageInfo.text = "${currentPage + 1} / ${engine.totalPages}"
-        getSharedPreferences("ZeroReaderPrefs", MODE_PRIVATE)
-            .edit().putInt(currentBookKey, currentPage).apply()
+        try {
+            txtPageInfo.text = "${currentPage + 1} / ${engine.totalPages}"
+            getSharedPreferences("ZeroReaderPrefs", MODE_PRIVATE)
+                .edit().putInt(currentBookKey, currentPage).apply()
 
-        if (engine.currentFormat == BookEngine.Format.EPUB) {
-            pageImageView.visibility = View.GONE
-            epubWebView.visibility = View.VISIBLE
-            val html = engine.renderEpubChapter(currentPage, nightMode)
-            epubWebView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-        } else {
-            epubWebView.visibility = View.GONE
-            pageImageView.visibility = View.VISIBLE
-            val viewW = rootLayout.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-            val viewH = rootLayout.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+            if (engine.currentFormat == BookEngine.Format.EPUB) {
+                pageImageView.visibility = View.GONE
+                epubWebView.visibility = View.VISIBLE
+                val html = engine.renderEpubChapter(currentPage, nightMode)
+                epubWebView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            } else {
+                epubWebView.visibility = View.GONE
+                pageImageView.visibility = View.VISIBLE
+                val viewW = rootLayout.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                val viewH = rootLayout.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
 
-            val bmp: Bitmap? = engine.renderImagePage(currentPage, viewW, viewH)
-            pageImageView.setImageBitmap(bmp)
-            if (bmp != null) {
-                fitBitmapToView(bmp.width, bmp.height)
+                val bmp: Bitmap? = engine.renderImagePage(currentPage, viewW, viewH)
+                pageImageView.setImageBitmap(bmp)
+                if (bmp != null) {
+                    fitBitmapToView(bmp.width, bmp.height)
+                }
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Toast.makeText(this, "Error al mostrar página: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -315,10 +333,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getFileName(uri: Uri): String? {
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-            if (cursor.moveToFirst() && nameIndex >= 0) return cursor.getString(nameIndex)
-        }
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && nameIndex >= 0) return cursor.getString(nameIndex)
+            }
+        } catch (_: Exception) {}
         return uri.lastPathSegment
     }
 
