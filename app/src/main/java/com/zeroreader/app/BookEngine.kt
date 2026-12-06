@@ -10,6 +10,7 @@ import com.github.junrar.Archive
 import org.jsoup.Jsoup
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.zip.ZipFile
 
 class BookEngine {
@@ -27,46 +28,32 @@ class BookEngine {
     private var rarFile: File? = null
     private var lastBitmap: Bitmap? = null
 
-    fun openFile(file: File): Boolean {
+    fun openFile(file: File, hintName: String = ""): Boolean {
         close()
-        val ext = file.extension.lowercase()
+        val detected = detectFormat(file, hintName)
         return try {
-            when (ext) {
-                "pdf" -> {
+            when (detected) {
+                Format.PDF -> {
                     currentFormat = Format.PDF
                     fileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                     pdfRenderer = PdfRenderer(fileDescriptor!!)
                     totalPages = pdfRenderer!!.pageCount
-                    true
-                }
-                "cbz" -> {
-                    currentFormat = Format.CBZ
-                    zipFile = ZipFile(file)
-                    entriesList = zipFile!!.entries().asSequence()
-                        .filter { !it.isDirectory && isImage(it.name) }
-                        .map { it.name }
-                        .sorted()
-                        .toList()
-                    totalPages = entriesList.size
                     totalPages > 0
                 }
-                "cbr" -> {
-                    currentFormat = Format.CBR
-                    rarFile = file
-                    val archive = Archive(file)
-                    entriesList = archive.fileHeaders
-                        .filter { !it.isDirectory && isImage(it.fileName) }
-                        .map { it.fileName }
-                        .sorted()
-                    archive.close()
-                    totalPages = entriesList.size
-                    totalPages > 0
+                Format.CBZ -> openAsZipComic(file)
+                Format.CBR -> {
+                    // Muchos .cbr son realmente archivos ZIP renombrados; si falla RAR, probamos ZIP
+                    if (!openAsRarComic(file)) {
+                        openAsZipComic(file)
+                    } else {
+                        true
+                    }
                 }
-                "epub" -> {
+                Format.EPUB -> {
                     currentFormat = Format.EPUB
                     zipFile = ZipFile(file)
                     entriesList = zipFile!!.entries().asSequence()
-                        .filter { !it.isDirectory && (it.name.endsWith(".html", true) || it.name.endsWith(".xhtml", true)) }
+                        .filter { !it.isDirectory && (it.name.endsWith(".html", true) || it.name.endsWith(".xhtml", true) || it.name.endsWith(".htm", true)) }
                         .map { it.name }
                         .sorted()
                         .toList()
@@ -77,6 +64,78 @@ class BookEngine {
             }
         } catch (e: Exception) {
             e.printStackTrace()
+            close()
+            false
+        }
+    }
+
+    private fun detectFormat(file: File, hintName: String): Format {
+        val header = ByteArray(8)
+        val readBytes = FileInputStream(file).use { it.read(header) }
+        if (readBytes >= 4) {
+            // Firma %PDF
+            if (header[0] == 0x25.toByte() && header[1] == 0x50.toByte() &&
+                header[2] == 0x44.toByte() && header[3] == 0x46.toByte()) {
+                return Format.PDF
+            }
+            // Firma Rar! (0x52 0x61 0x72 0x21)
+            if (header[0] == 0x52.toByte() && header[1] == 0x61.toByte() &&
+                header[2] == 0x72.toByte() && header[3] == 0x21.toByte()) {
+                return Format.CBR
+            }
+            // Firma PK\x03\x04 (ZIP -> puede ser CBZ o EPUB)
+            if (header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() && header[3] == 0x04.toByte()) {
+                if (hintName.lowercase().endsWith(".epub")) return Format.EPUB
+                return try {
+                    val tempZip = ZipFile(file)
+                    val isEpub = tempZip.getEntry("mimetype") != null ||
+                        tempZip.entries().asSequence().any { it.name.endsWith(".opf", true) }
+                    tempZip.close()
+                    if (isEpub) Format.EPUB else Format.CBZ
+                } catch (e: Exception) {
+                    Format.CBZ
+                }
+            }
+        }
+        return when (hintName.substringAfterLast('.', "").lowercase()) {
+            "pdf" -> Format.PDF
+            "cbz" -> Format.CBZ
+            "cbr" -> Format.CBR
+            "epub" -> Format.EPUB
+            else -> Format.NONE
+        }
+    }
+
+    private fun openAsZipComic(file: File): Boolean {
+        return try {
+            currentFormat = Format.CBZ
+            zipFile = ZipFile(file)
+            entriesList = zipFile!!.entries().asSequence()
+                .filter { !it.isDirectory && !it.name.contains("__MACOSX") && isImage(it.name) }
+                .map { it.name }
+                .sorted()
+                .toList()
+            totalPages = entriesList.size
+            totalPages > 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun openAsRarComic(file: File): Boolean {
+        return try {
+            currentFormat = Format.CBR
+            rarFile = file
+            val archive = Archive(file)
+            entriesList = archive.fileHeaders
+                .filter { !it.isDirectory && isImage(it.fileName) }
+                .map { it.fileName }
+                .sorted()
+            archive.close()
+            totalPages = entriesList.size
+            totalPages > 0
+        } catch (e: Exception) {
             false
         }
     }
@@ -101,14 +160,14 @@ class BookEngine {
 
     private fun renderPdfPage(index: Int, targetW: Int, targetH: Int): Bitmap? {
         val page = pdfRenderer?.openPage(index) ?: return null
-        // Factor 1.35x permite hacer zoom sin pixelar manteniendo bajo consumo de RAM
         val maxW = (targetW * 1.35f).toInt()
         val maxH = (targetH * 1.35f).toInt()
         val scale = minOf(maxW.toFloat() / page.width, maxH.toFloat() / page.height)
         val w = (page.width * scale).toInt().coerceAtLeast(1)
         val h = (page.height * scale).toInt().coerceAtLeast(1)
 
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        // Android 8.1 PdfRenderer exige ARGB_8888 obligatoriamente
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.WHITE)
         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -177,7 +236,6 @@ class BookEngine {
         BitmapFactory.decodeByteArray(data, 0, data.size, options)
 
         var inSampleSize = 1
-        // Conservamos hasta 1.5x la resolución de pantalla para soportar zoom nítido sin OOM
         val reqW = (targetW * 1.5f).toInt()
         val reqH = (targetH * 1.5f).toInt()
         if (options.outHeight > reqH || options.outWidth > reqW) {
@@ -197,7 +255,7 @@ class BookEngine {
 
     private fun isImage(name: String): Boolean {
         val lower = name.lowercase()
-        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")
     }
 
     fun close() {
