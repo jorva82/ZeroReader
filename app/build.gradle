@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.zeroreader.app'
+    compileSdk 33
+
+    defaultConfig {
+        applicationId "com.zeroreader.app"
+        minSdk 27      // Android 8.1 exacto (Lenovo TB-7104F)
+        targetSdk 27   // Evita restricciones modernas de Scoped Storage en SD/Memoria
+        versionCode 1
+        versionName "1.0-lite"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    kotlinOptions {
+        jvmTarget = '1.8'
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.10.1'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.github.junrar:junrar:7.5.5'   // Soporte nativo Java para .CBR
+    implementation 'org.jsoup:jsoup:1.16.1'           // Parser ligero para .EPUB
+}
